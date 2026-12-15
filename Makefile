@@ -27,8 +27,10 @@
 # ---------------------------------------------------------------------------
 
 PROG := bsa
-SRCS := $(wildcard *.c)
-HDRS := $(wildcard *.h)
+# Nur diese Dateien gehören zum Assembler; andere Programme im selben
+# Verzeichnis werden ignoriert.
+SRCS := $(PROG).c
+HDRS :=
 
 # --- Plattform erkennen ----------------------------------------------------
 
