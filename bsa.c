@@ -4,7 +4,34 @@
 Bit Shift Assembler
 *******************
 
-Version: 03-Mar-2025
+Version: 15-Dec-2026
+
+Changes 15-Dec-2026
+-------------------
+- unknown mnemonics and instructions not available for the selected CPU
+  are reported as error (they were silently taken as labels);
+  a word alone on a line is still a label, unless it is indented
+  and a mnemonic of another CPU (e.g. PHX in 6502 code)
+- (dp) addressing: 65SC02/65C02 code $x2 dp, error on 6502
+  (was assembled as 32 bit [dp],Z with NOP prefix)
+- (dp),Z and [dp],Z only for 45GS02, JSR (abs) only for 45GS02
+- INQ, DEQ (also INQ Q, DEQ Q) on the Q register; BITQ with prefix;
+  ASRQ dp; shifts/rotations are the only Q instructions without operand
+- STX abs,Y, ASR A and BSR only for 45GS02
+- TSB, TRB for 65SC02/65C02/65816; RMBn, SMBn, BBRn, BBSn for 65C02
+- 65816: JSR abs is $20 again ($FC only for JSR (abs,X))
+- .END stops assembly (also inside include files)
+- several packed codes <"...", >"...", #"..." in one .BYTE line
+- doubled delimiter "" inside "..." strings
+- macro arguments may be any text: $D020, #0, #<Table, (Ptr)
+  parameters are replaced as whole words only
+- #ifdef of an undefined symbol and #if with undefined symbols work
+- #if nesting up to 10 levels
+- absolute paths for the source file
+- option -x accepts listings with and without line numbers
+- .ORG / * = lines show the new address in the listing,
+  .LOAD .BASE .SKI .PAG .NAM .SUBTTL lines are listed
+- exit code 1 if errors occurred
 
 The assembler was developed and tested on a MAC with OS Catalina.
 Using no specific options of the host system, it should run on any
@@ -135,6 +162,8 @@ Generated Code:
    LDY Vector+1
 
 Macros accept up to 10 parameter and may have any length.
+Arguments may be any text up to the next comma or closing bracket,
+e.g. LDXY($FB) or POKE($D020,#0).
 
 Conditional assembly
 ====================
@@ -147,7 +176,7 @@ Example: Assemble first part if C64 has a non zero value
 #endif
 
 Example: Assemble first part if C64 is defined ($0000 - $ffff)
-(undefined symbols are set to UNDEF ($ffff0000)
+(undefined symbols are set to UNDEF ($ff0000)
 
 #ifdef C64
    STA $D000
@@ -198,8 +227,9 @@ For more examples see the complete operating system for C64 and VC20
 #define CPU_45GS02  8
 #define CPU_65816  16
 
-#define C45 0xf7
-#define C16 0xef
+#define C45 0xf7    // 45GS02 only
+#define C16 0xef    // 65816 only
+#define C02 0xf3    // 65C02 and 45GS02
 
 #define CPU_NAMES 5
 char *CPU_Names[CPU_NAMES] =
@@ -253,7 +283,7 @@ struct ImpStruct
    {"BIT",0,0x2c}, // SKIP 2 byte
    {"SEC",0,0x38},
    {"RTI",0,0x40},
-   {"ASR",0,0x43}, // ASR A
+   {"ASR",C45,0x43}, // ASR A (45GS02 only)
    {"PHA",0,0x48},
    {"LSR",0,0x4a}, // LSR A
    {"CLI",0,0x58},
@@ -352,7 +382,7 @@ struct RelStruct
 
    {"BRA",1,0x80},
    {"BRU",1,0x80},
-   {"BSR",1,0x63}
+   {"BSR",C45,0x63}  // 45GS02 only (16 bit relative)
 };
 
 #define RELS (sizeof(Rel) / sizeof(struct RelStruct))
@@ -364,15 +394,16 @@ struct BitStruct
    int  Opc;          // Opcodes
 } Bit[] =
 {
-   {"RMB",C45,0x07},
-   {"SMB",C45,0x87},
-   {"BBR",C45,0x0f},
-   {"BBS",C45,0x8f}
+   {"RMB",C02,0x07},
+   {"SMB",C02,0x87},
+   {"BBR",C02,0x0f},
+   {"BBS",C02,0x8f}
 };
 
 #define BITS (sizeof(Bit) / sizeof(struct BitStruct))
 
 int GenIndex;
+int QInstr;         // current instruction uses the Q register
 int JMPIndex;
 int JSRIndex;
 int BITIndex;
@@ -430,8 +461,8 @@ struct GenStruct
    {"DEW",C45,{0xc3,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1}},
    {"INW",C45,{0xe3,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1}},
    {"PHW",C45,{  -1,0xfc,  -1,  -1,  -1,0xf4,  -1,  -1,  -1}},
-   {"TSB",C45,{0x04,0x0c,  -1,  -1,  -1,  -1,  -1,  -1,  -1}},
-   {"TRB",C45,{0x14,0x1c,  -1,  -1,  -1,  -1,  -1,  -1,  -1}}
+   {"TSB",  1,{0x04,0x0c,  -1,  -1,  -1,  -1,  -1,  -1,  -1}},
+   {"TRB",  1,{0x14,0x1c,  -1,  -1,  -1,  -1,  -1,  -1,  -1}}
  };
 
 #define GENS (sizeof(Gen) / sizeof(struct GenStruct))
@@ -634,8 +665,9 @@ int MaxPass = MAXPASS;
 int BSO_Mode;
 int IfLevel;
 int Skipping;
-int SkipLine[10];
+int SkipLine[11];  // index 1..10
 int ForcedEnd;    // Triggered by .END command
+int NoUndefError; // Set while evaluating #if conditions
 int IgnoreCase;   // 1: Ignore case for symbols
 int ForcedHex;    // set by pseudo .BHEX
 
@@ -834,18 +866,99 @@ char *NextSymbol(char *p, char *s)
 }
 
 
+// ***********
+// ListingCols
+// ***********
+
+// Check if q starts with the 14 columns that the listing puts in front
+// of the source text: address or "SKIP", code bytes, TRUE or FALSE
+
+int ListingCols(char *q)
+{
+   int i;
+
+   if (strlen(q) < 14) return 0;
+   if (q[4] != ' ' || q[13] != ' ') return 0;
+   if (strncmp(q,"SKIP",4))
+   for (i=0 ; i < 4 ; ++i)
+      if (!isxdigit((unsigned char)q[i]) && q[i] != ' ') return 0;
+   if (!strncmp(q+5,"TRUE ",5) || !strncmp(q+5,"FALSE",5)) return 1;
+   for (i=5 ; i < 14 ; ++i)
+      if (!isxdigit((unsigned char)q[i]) && q[i] != ' ') return 0;
+   return 1;
+}
+
+// ***********
+// SkipHexCode
+// ***********
+
+// Lines of a listing file (with line numbers, option -n) are assembled
+// from column 20. With option -x listings with and without line numbers
+// are accepted and the hex columns are removed from the new listing.
+
 char *SkipHexCode(char *p)
 {
-   int l;
+   int i,l,full;
+   char *q;
 
    l = strlen(p);
-   if (l > 20 && isdigit(p[4]) && isspace(p[5]) &&
-       isxdigit(p[6]) && isxdigit(p[7]) &&
-       isxdigit(p[8]) && isxdigit(p[9]) &&
-       p[0] != ';')
+
+   // stop at the symbol table of a listing
+
+   q = SkipSpace(p);
+   if (isdigit(*q))
    {
-      if (SkipHex) memmove(Line,Line+20,l-20);
-      else return (p+20);
+      while (isdigit(*q)) ++q;
+      if (!strcmp(q," Symbols"))
+      {
+         ForcedEnd = 1;
+         Line[0] = 0;
+         return Line;
+      }
+   }
+
+   // optional line number column (5 digits and blank)
+
+   q = p;
+   if (l >= 6 && isdigit(p[4]) && p[5] == ' ')
+   {
+      for (i=0 ; i < 4 ; ++i) if (!isdigit(p[i]) && p[i] != ' ') break;
+      if (i == 4) q = p + 6;
+   }
+
+   // without -x only listings with line numbers are detected
+
+   if (!SkipHex && q == p) return p;
+
+   if (*q == ';') // e.g. "closed INCLUDE file" comment
+   {
+      if (!SkipHex) return q;
+      memmove(Line,q,strlen(q)+1);
+      return Line;
+   }
+   if (ListingCols(q))
+   {
+      // instructions and data with 4 or 5 bytes have their
+      // extra bytes listed in front of the (indented) source text
+
+      full = isxdigit((unsigned char)q[11]) && isxdigit((unsigned char)q[12]);
+      q += 14;
+      for (i=0 ; full && i < 2 ; ++i)
+      {
+         if (isxdigit((unsigned char)q[0]) && !isupper((unsigned char)q[0]) &&
+             isxdigit((unsigned char)q[1]) && !isupper((unsigned char)q[1]) &&
+             q[2] == ' ') q += 3;
+         else break;
+      }
+      if (!SkipHex) return q;
+      memmove(Line,q,strlen(q)+1);
+      return Line;
+   }
+   if (q != p) // other line with line number, e.g. macro definition
+   {
+      if (!SkipHex) return q;
+      memmove(Line,q,strlen(q)+1);
+      return Line;
    }
    return p;
 }
@@ -964,6 +1077,7 @@ int IsInstruction(char *p)
 
    am  = AM_None; // address mode
    o16 = 0;       // forced operand 16 bit
+   QInstr = 0;    // no Q instruction
    Mne = NULL;    // menmonic
    GenIndex = -1;
    ml = 3;
@@ -1005,15 +1119,26 @@ int IsInstruction(char *p)
 
    // Check Q mnemonics
 
-   if (CPU_Type == CPU_45GS02 && strlen(p) > 5)
+   if (CPU_Type == CPU_45GS02)
    for (i=0 ; i < 16 ; ++i)
    {
       l = strlen(MneQ[i]);
-      if (!Strncasecmp(p,MneQ[i],l) && isspace(p[l]))
+      if (!Strncasecmp(p,MneQ[i],l) && (p[l] == 0 || isspace(p[l])))
       {
          Mne = MneQ[i];
-         if (Qumulator(p+l)) break;
+
+         // INQ and DEQ on the Q register: INC A / DEC A with prefix
+
+         if ((i == 12 || i == 13) && (Qumulator(p+l) || !OperandExists(p+l)))
+         {
+            am = AM_Impl;
+            ml = 3;
+            QInstr = 1;
+            return 512 + (i == 13 ? 0x1a : 0x3a);
+         }
+         if (Qumulator(p+l) || *SkipSpace(p+l) == 0 || *SkipSpace(p+l) == ';') break;
          GenIndex = i;
+         QInstr = 1;
          return 512+i;
       }
    }
@@ -1067,7 +1192,13 @@ int IsInstruction(char *p)
          am  = AM_Impl;
          Mne = Imp[i].Mne;
          if (df) fprintf(df,"Imp:%s %2.2x\n",Mne,Imp[i].Opc);
-         if (p[3] == 'Q' || p[3] == 'q') return 512+Imp[i].Opc;
+         if (p[3] == 'Q' || p[3] == 'q')
+         {
+            // only shifts and rotations work on the Q register
+            if (!strchr("\x0a\x2a\x43\x4a\x6a",Imp[i].Opc)) return -1;
+            QInstr = 1;
+            return 512+Imp[i].Opc;
+         }
          return Imp[i].Opc;
       }
    }
@@ -1141,10 +1272,10 @@ char *SetPC(char *p)
       }
    }
    else p += 3; // .ORG syntax
-   PrintPCLine();
    p = EvalOperand(p+1,&v,0);
    if (df) fprintf(df,"PC = %4.4x\n",v);
    pc = v;
+   PrintPCLine();   // list the new value of the program counter
    if (LoadAddress == UNDEF) LoadAddress = pc;
    if (GenStart > pc) GenStart = pc; // remember lowest pc value
    return p;
@@ -1414,7 +1545,7 @@ char *EvalSymValue(char *p, int *v)
       {
          *v = lab[i].Address;
          SymRefs(i);
-         if (Pass == MaxPass && *v == UNDEF)
+         if (Pass == MaxPass && *v == UNDEF && !NoUndefError)
          {
             ErrorLine(p);
             ErrorMsg("%s = UNDEFINED\n",lab[i].Name);
@@ -2229,11 +2360,7 @@ char *ParseBaseData(char *p)
       ErrorMsg("Illegal base page value %d\n",bp);
       exit(1);
    }
-   if (Pass == MaxPass)
-   {
-      PrintLiNo(1);
-      fprintf(lf,"%s\n",Line);
-   }
+   PrintLine();
    return p;
 }
 
@@ -2311,7 +2438,7 @@ char *ParseASCII(char *p, unsigned char b[], int *l)
          ++(*l);
          ++p;
       }
-      else if (*p == 0x27 && *(p+1) == 0x27) // ''
+      else if (*p == Delimiter && *(p+1) == Delimiter) // '' or ""
       {
          b[(*l)++] = *p++;
          ++p;
@@ -2355,8 +2482,7 @@ char *ParseByteData(char *p, int Charset)
 //       if (CPU_Type == CPU_45GS02)
 //       ByteBuffer[0] = ((p[3] - 64) << 5) | ((p[4] - 64)     );
 //       else
-         ByteBuffer[0] = ((p[3] - 63) << 6) | ((p[4] - 63) << 1);
-         l  = 1;
+         ByteBuffer[l++] = ((p[3] - 63) << 6) | ((p[4] - 63) << 1);
          p += 6;
       }
       else if (Delimiter == '>' && p[1] == '"' && p[5] == '"') // Packed ASCII
@@ -2364,16 +2490,14 @@ char *ParseByteData(char *p, int Charset)
 //       if (CPU_Type == CPU_45GS02)
 //       ByteBuffer[0] = ((p[2] - 64) << 2) | ((p[3] - 64) >> 3);
 //       else
-         ByteBuffer[0] = ((p[2] - 63) << 3) | ((p[3] - 63) >> 2);
-         l  = 1;
+         ByteBuffer[l++] = ((p[2] - 63) << 3) | ((p[3] - 63) >> 2);
          p += 6;
       }
       else if (Delimiter == '#' && p[1] == '"' && p[5] == '"') // Hashed ASCII
       {
          v = p[4]-64 + 27 * (p[3]-64 + 27 * (p[2]-64));
-         ByteBuffer[0] = v & 0xff;
-         ByteBuffer[1] = v >> 8;
-         l  = 2;
+         ByteBuffer[l++] = v & 0xff;
+         ByteBuffer[l++] = v >> 8;
          p += 6;
       }
       else if (Delimiter == '"' || Delimiter == '\'') // string or character
@@ -2460,8 +2584,11 @@ char *ParseByteData(char *p, int Charset)
 // IsPseudo
 // ********
 
+int PseudoFound;   // set by IsPseudo if a pseudo op was recognised
+
 char *IsPseudo(char *p)
 {
+   PseudoFound = 1;
         if (!Strncasecmp(p,"WORD",4))    p = ParseWordData(p+4,0);
    else if (!Strncasecmp(p,"BIGW",4))    p = ParseWordData(p+4,1);
    else if (!Strncasecmp(p,"HEX4",4))    p = ParseHex4Data(p+4);
@@ -2483,16 +2610,22 @@ char *IsPseudo(char *p)
    else if (!Strncasecmp(p,"BASE",4))    p = ParseBaseData(p+4);
    else if (!Strncasecmp(p,"CASE",4))    p = ParseCaseData(p+4);
    else if (!Strncasecmp(p,"ORG",3))     p = SetPC(p);
-   else if (!Strncasecmp(p,"LOAD",4))    WriteLA = 1;
+   else if (!Strncasecmp(p,"LOAD",4))   {WriteLA = 1; PrintLine();}
    else if (!Strncasecmp(p,"INCLUDE",7)) p = IncludeFile(p+7);
    else if (!Strncasecmp(p,"!SRC",4))    p = IncludeFile(p+4);
    else if (!Strncasecmp(p,"SIZE",4))    p = ListSizeInfo(p);
-   else if (!Strncasecmp(p,"SKI",3))     p += strlen(p);
-   else if (!Strncasecmp(p,"PAG",3))     p += strlen(p);
-   else if (!Strncasecmp(p,"NAM",3))     p += strlen(p);
-   else if (!Strncasecmp(p,"SUBTTL",6))  p += strlen(p);
-   else if (!Strncasecmp(p,"END",3))     p += strlen(p);
+   else if (!Strncasecmp(p,"SKI",3))    {PrintLine(); p += strlen(p);}
+   else if (!Strncasecmp(p,"PAG",3))    {PrintLine(); p += strlen(p);}
+   else if (!Strncasecmp(p,"NAM",3))    {PrintLine(); p += strlen(p);}
+   else if (!Strncasecmp(p,"SUBTTL",6)) {PrintLine(); p += strlen(p);}
+   else if (!Strncasecmp(p,"END",3) && !isym(p+3))
+   {
+      PrintLine();
+      ForcedEnd = 1;   // stop assembly
+      p += strlen(p);
+   }
    else if (!Strncasecmp(p,"!ADDR ",6))  p += 6;
+   else PseudoFound = 0;
    if (pc > 0x10000 && pc != UNDEF)
    {
       ErrorMsg("Program counter overflow\n");
@@ -2506,6 +2639,8 @@ char *IsPseudo(char *p)
 // AddressMode
 // ***********
 
+int ZIdx;   // set by AddressMode for (dp),Z and [dp],Z
+
 int AddressMode(unsigned char *p)
 {
    size_t l = strlen((const char *)p);
@@ -2516,6 +2651,8 @@ int AddressMode(unsigned char *p)
    int oi = 0;
    int mi = 0;
    int ii = 0;
+
+   ZIdx = 0;
 
    // remove ",Z" for Q instructions
 
@@ -2601,6 +2738,7 @@ int AddressMode(unsigned char *p)
    if (s == '[' && i == ']' && m == ',' && o == 'Z')
    {
       il = 3;
+      ZIdx = 1;
       p[0] = p[ii] = p[mi] = p[oi] = ' ';
       return AM_Indz;
    }
@@ -2610,6 +2748,7 @@ int AddressMode(unsigned char *p)
    if (s == '(' && i == ')' && m == ',' && o == 'Z')
    {
       il = 2;
+      ZIdx = 1;
       p[0] = p[ii] = p[mi] = p[oi] = ' ';
       return AM_Indz;
    }
@@ -2633,10 +2772,13 @@ int AddressMode(unsigned char *p)
    }
 
    // (ADR) : same mode as (DP),Z
+   // 16 bit address for JMP (ADR), JSR (ADR) and Q instructions
+   //  8 bit address for (DP) of 65C02 and (DP),Z of 45GS02
 
    if (s == '(' && o == ')')
    {
-      il = 3;
+      if (oc > 511 || GenIndex == JMPIndex || GenIndex == JSRIndex) il = 3;
+      else il = 2;
       p[0] = p[oi] = ' ';
       return AM_Indz;
    }
@@ -2700,7 +2842,13 @@ char * SplitOperand(char *p)
    if (oc > 511) // Q mnemonics
    {
       am = AddressMode(Operand);
-      if (am == AM_Abso)
+      if (am == AM_Abso && Gen[GenIndex].Opc[am] < 0) // ASRQ: base page only
+      {
+         am = AM_Dpag;
+         oc = Gen[GenIndex].Opc[am];
+         il = 4;
+      }
+      else if (am == AM_Abso)
       {
          oc = Gen[GenIndex].Opc[am];
          il = 5;
@@ -2803,17 +2951,26 @@ void AdjustOpcode(int *v)
    if (GenIndex == JSRIndex)
    {
       if (am == AM_Indx && CPU_Type < CPU_45GS02) CPU_Error();
+      if (am == AM_Indz && CPU_Type != CPU_45GS02) CPU_Error();
       il = 3; // JSR (addr,X) uses 16 bit address
-      if (CPU_Type == CPU_65816) oc = 0xfc;
+      if (CPU_Type == CPU_65816 && am == AM_Indx) oc = 0xfc;
       return;
    }
 
    // BIT
 
-   if (GenIndex == BITIndex)
+   if (GenIndex == BITIndex && !QInstr) // BITQ has the same index
    {
       if (am > AM_Abso && CPU_Type < CPU_65SC02) CPU_Error();
       return;
+   }
+
+   // (DP) needs 65SC02 or higher, (DP),Z and [DP],Z need 45GS02
+
+   if (am == AM_Indz)
+   {
+      if ( ZIdx && CPU_Type != CPU_45GS02) CPU_Error();
+      if (!ZIdx && CPU_Type == CPU_6502  ) CPU_Error();
    }
 
    // STY
@@ -2916,20 +3073,25 @@ int CheckCondition(char *p)
    {
       r = 1;
       IfLevel++;
-      if (IfLevel > 9)
+      if (IfLevel > 10)
       {
          ++ErrNum;
-         ErrorMsg("More than 10  #IF or #IFDEF conditions nested\n");
+         ErrorMsg("More than 10 #IF or #IFDEF conditions nested\n");
          exit(1);
       }
       if (Ifdef)
       {
-         p = EvalOperand(p+6,&v,0);
-         SkipLine[IfLevel] = v == UNDEF;
+         char Sym[ML];
+         int j;
+         p = NextSymbol(p+6,Sym);
+         j = LabelIndex(Sym);
+         SkipLine[IfLevel] = j < 0 || lab[j].Address == UNDEF;
       }
       else // if (Ifval)
       {
+         NoUndefError = 1;   // undefined symbols count as false
          p = EvalOperand(p+3,&v,0);
+         NoUndefError = 0;
          SkipLine[IfLevel] = v == UNDEF || v == 0;
          if (df) fprintf(df,"#if (%d)\n",v);
       }
@@ -3176,7 +3338,7 @@ char *GenerateCode(char *p)
       else if (am == AM_Dpag)
       {
          if (df) fprintf(df,"DPAG:%s\n",Line);
-         il = 2;
+         if (!QInstr) il = 2; // ASRQ dp keeps length 4
          v = w;
          if (v < -128 || v > 255)
          {
@@ -3247,6 +3409,10 @@ char *GenerateCode(char *p)
    AdjustOpcode(&v);
    if (Pass == MaxPass)
    {
+      // STX abs,Y ($9B) exists on the 45GS02 only
+
+      if (oc == 0x9b && CPU_Type != CPU_45GS02) CPU_Error();
+
       if (v == UNDEF)
       {
          ErrorLine(p);
@@ -3320,35 +3486,61 @@ char *GenerateCode(char *p)
 
 
 // Called after '(' returns # of args
+// An argument is any text up to the next ',' or the closing ')'
+// on bracket level zero, e.g. $D020, #<Table, (Ptr),Y or "text"
 
 int ScanArguments(char *p, char *args, int ptr[])
 {
-   int l,n;
-   char sym[ML];
+   int l,n,depth;
+   char inquo;
+   char *s;
 
    n = 0;
    ptr[0] = 0;
+   p = SkipSpace(p);
+   if (*p == ')') return 0; // empty list
    while (*p && n < 10)
    {
       p = SkipSpace(p);
-      if (*p == ')') break; // end of list
-      p = NextSymbol(p,sym);
-      l = strlen(sym);
-      if (l) strcpy(args+ptr[n],sym);
-      else   args[ptr[n]] = 0;
+      s = args + ptr[n];
+      l = depth = inquo = 0;
+      while (*p && ptr[n] + l < ML-2)
+      {
+         if (inquo)
+         {
+            if (*p == inquo) inquo = 0;
+         }
+         else if (*p == '"' || *p == '\'') inquo = *p;
+         else if (*p == '(' || *p == '[') ++depth;
+         else if (*p == ')' || *p == ']')
+         {
+            if (depth == 0) break;
+            --depth;
+         }
+         else if (*p == ',' && depth == 0) break;
+         s[l++] = *p++;
+      }
+      while (l && isspace(s[l-1])) --l; // trim trailing blanks
+      s[l] = 0;
       ++n;
       ptr[n] = ptr[n-1] + l + 1;
-      p = SkipSpace(p);
       if (*p == ')') break; // end of list
       if (*p != ',')
       {
          ++ErrNum;
-         ErrorMsg("Syntax error in macro '%c'\n",*p);
+         ErrorMsg("Syntax error in macro arguments, missing ')'\n");
          exit(1);
       }
       ++p; // skip comma
    }
    return n;
+}
+
+// true for characters that may be part of a macro parameter name
+
+int IsWordChar(char c)
+{
+   return isalnum((unsigned char)c) || c == '_';
 }
 
 
@@ -3409,7 +3601,8 @@ void RecordMacro(char *p)
                {
                   at = args + ap[i];
                   al = strlen(at);
-                  if (al && !StrnCmp(p,at,al))
+                  if (al && !StrnCmp(p,at,al) && !IsWordChar(p[al])
+                      && (p == Line || !IsWordChar(p[-1])))
                   {
                      *b++ = '&';
                      *b++ = '0' + i;
@@ -3581,9 +3774,27 @@ char *ParseEndMod(char *p)
 // ParseLine
 // *********
 
+// ****************
+// OtherCPUMnemonic
+// ****************
+
+// Returns 1 if p is a mnemonic of any of the supported CPUs
+
+int OtherCPUMnemonic(char *p)
+{
+   int r = 0;
+   int CT = CPU_Type;
+   for (CPU_Type = CPU_6502 ; CPU_Type <= CPU_65816 ; CPU_Type <<= 1)
+      if (IsInstruction(p) >= 0) r = 1;
+   CPU_Type = CT;
+   return r;
+}
+
 void ParseLine(char *cp)
 {
    int v,m;
+   int Done = 0;       // line was handled by a pseudo op
+   char *lp = NULL;    // position of label in line
    // char *start = cp;  // Remember start of line
 
    if (df) fprintf(df,"Pass %d:ParseLine:%s\n",Pass,cp);
@@ -3630,14 +3841,24 @@ void ParseLine(char *cp)
       if ((oc = IsInstruction(cp)) < 0)
       {
          m = ExpandMacro(cp);
-         if (m < 0)
-         {
-            cp = DefineLabel(cp,&v,0);
-            cp = SkipSpace(cp);         // Skip leading blanks
-            if (*cp) ExpandMacro(cp);   // Macro after label
-         }
+         if (m >= 0) return;            // Macro call
+         lp = cp;
+         cp = DefineLabel(cp,&v,0);
+         cp = SkipSpace(cp);            // Skip leading blanks
+         if (*cp && ExpandMacro(cp) >= 0) return; // Macro after label
          if (*cp == 0 || *cp == ';') // no code or data
          {
+            // an indented word alone on the line, that is an
+            // instruction of another CPU, is not taken as label
+
+            if (lp > Line && isspace((unsigned char)lp[-1]) && OtherCPUMnemonic(lp))
+            {
+               ++ErrNum;
+               ErrorLine(lp);
+               ErrorMsg("Instruction [%s] not available for CPU %s\n",
+                        Label,CPU_Name);
+               exit(1);
+            }
             PrintLiNo(1);
             if (Pass == MaxPass)
                fprintf(lf,"%4.4x          %s\n",v&0xffff,Line);
@@ -3646,10 +3867,11 @@ void ParseLine(char *cp)
       }
    }
    if (*cp ==  0 ) return;               // No code
-   if (*cp == '*') cp = SetPC(cp);       // Set program counter
-   if (*cp == '&') cp = SetBSS(cp);      // Set BSS counter
-   if (*cp == '.') cp = IsPseudo(cp+1);  // Pseudo Op with dot
-   if (*cp == '!') cp = IsPseudo(cp);    // Pseudo Op with exclamation mark
+   if (*cp == '*' && !(lp && *SkipSpace(cp+1) != '=')) // not "label *"
+                   {cp = SetPC(cp);  Done = 1;} // Set program counter
+   if (*cp == '&') {cp = SetBSS(cp); Done = 1;} // Set BSS counter
+   if (*cp == '.') {cp = IsPseudo(cp+1); Done |= PseudoFound;} // Pseudo Op with dot
+   if (*cp == '!') {cp = IsPseudo(cp);   Done |= PseudoFound;} // Pseudo Op with !
    if (*cp == ',')
    {
       ++ErrNum;
@@ -3657,10 +3879,34 @@ void ParseLine(char *cp)
       ErrorMsg("Syntax Error");
       exit(1);
    }
-   if (*cp)        cp = IsPseudo(cp);    // Pseudo Op
+   if (*cp) {cp = IsPseudo(cp); Done |= PseudoFound;} // Pseudo Op
    if (ForcedEnd) return;
    if (oc < 0) oc = IsInstruction(cp); // Check for mnemonic after label
    if (oc >= 0) GenerateCode(cp);
+   else if (!Done)
+   {
+      // Anything left on the line is an unknown mnemonic or
+      // an instruction not available for the selected CPU
+
+      cp = SkipSpace(cp);
+      if (*cp && *cp != ';')
+      {
+         char Word[ML];
+         char *wp = (lp && !isalpha(*cp) && *cp != '_') ? lp : cp;
+         int i = 0;
+
+         // if the "label" is a mnemonic of another CPU, report it
+
+         if (lp && wp != lp && OtherCPUMnemonic(lp)) wp = lp;
+         while (isym(wp+i) && i < ML-1) { Word[i] = wp[i]; ++i; }
+         Word[i] = 0;
+         ++ErrNum;
+         ErrorLine(wp);
+         ErrorMsg("Unknown mnemonic or directive [%s] for CPU %s\n",
+                  Word,CPU_Name);
+         exit(1);
+      }
+   }
 }
 
 void Pass1Listing(void)
@@ -3693,6 +3939,19 @@ int CloseInclude(void)
    return feof(sf);
 }
 
+// After .END: close all open include files without reading on
+
+void UnwindIncludes(void)
+{
+   while (IncludeLevel > 0)
+   {
+      fclose(sf);
+      free(IncludeStack[IncludeLevel].Src);
+      sf = IncludeStack[--IncludeLevel].fp;
+      LiNo = IncludeStack[IncludeLevel].LiNo;
+   }
+}
+
 void Pass1(void)
 {
    int l,Eof;
@@ -3706,7 +3965,7 @@ void Pass1(void)
    rewind(sf);
    fgets(Line,sizeof(Line),sf);
    Eof = feof(sf);
-   while (!Eof || IncludeLevel > 0)
+   while ((!Eof || IncludeLevel > 0) && !ForcedEnd)
    {
       ++LiNo; ++TotalLiNo;
       l = strlen(Line);
@@ -3719,9 +3978,10 @@ void Pass1(void)
       {
          fgets(Line,sizeof(Line),sf);
       }
-      Eof = feof(sf) || ForcedEnd;;
-      if (Eof && IncludeLevel > 0) Eof = CloseInclude();
+      Eof = feof(sf) || ForcedEnd;
+      if (Eof && IncludeLevel > 0 && !ForcedEnd) Eof = CloseInclude();
    }
+   UnwindIncludes();
 }
 
 
@@ -3746,7 +4006,7 @@ void Pass2(void)
    LiNo = 0; TotalLiNo = 0;
    fgets(Line,sizeof(Line),sf);
    Eof = feof(sf);
-   while (!Eof || IncludeLevel > 0)
+   while ((!Eof || IncludeLevel > 0) && !ForcedEnd)
    {
       ++LiNo; ++TotalLiNo;
       l = strlen(Line);
@@ -3756,9 +4016,9 @@ void Pass2(void)
       if (InsideMacro) NextMacLine(Line);
       else fgets(Line,sizeof(Line),sf);
       Eof = feof(sf) || ForcedEnd;
-      if (Eof && IncludeLevel > 0) Eof = CloseInclude();
+      if (Eof && IncludeLevel > 0 && !ForcedEnd) Eof = CloseInclude();
       if (df) fprintf(df,"Pass %d:[%s] EOF=%d\n",Pass,Line,Eof);
-      if (Eof && IncludeLevel > 0) Eof = CloseInclude();
+      if (Eof && IncludeLevel > 0 && !ForcedEnd) Eof = CloseInclude();
       if (GenEnd < pc) GenEnd = pc; // Remember highest assenble address
       if (ErrNum >= ERRMAX)
       {
@@ -3767,6 +4027,7 @@ void Pass2(void)
          return;
       }
    }
+   UnwindIncludes();
 }
 
 
@@ -3935,7 +4196,7 @@ int main(int argc, char *argv[])
       else if (!strcmp(argv[ic],"-n")) WithLiNo = 1;
       else if (!strcmp(argv[ic],"-p")) Preprocess = 1;
       else if (!strncmp(argv[ic],"-D",2)) DefineLabel(argv[ic]+2,&v,1);
-      else if (argv[ic][0] >= '0' || argv[ic][0] == '.')
+      else if (argv[ic][0] != '-')
       {
          if (!Src[0]) strncpy(Src,argv[ic],sizeof(Src)-1);
       }
@@ -3975,7 +4236,7 @@ int main(int argc, char *argv[])
 
    printf("\n");
    printf("*******************************************\n");
-   printf("* Bit Shifter's Assembler 03-Mar-2025     *\n");
+   printf("* Bit Shifter's Assembler 15-Dec-2026     *\n");
    printf("* --------------------------------------- *\n");
    printf("* Source: %-31.31s *\n",Src);
    printf("* List  : %-31.31s *\n",Lst);
@@ -4046,5 +4307,5 @@ int main(int argc, char *argv[])
    else printf("* OK, no errors                           *\n");
    printf("*******************************************\n");
    printf("\n");
-   return 0;
+   return ErrNum ? 1 : 0;
 }
