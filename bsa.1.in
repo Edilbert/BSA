@@ -1,0 +1,140 @@
+.\" Manpage source for bsa(1)
+.\" @VERSION@ and @DATE@ are filled in by "make man".
+.\" Uses only classic -man macros, so it renders with groff (Linux)
+.\" and with mandoc (macOS).
+.TH BSA 1 "@DATE@" "bsa @VERSION@" "User Commands"
+.SH NAME
+bsa \- Bit Shift Assembler, a cross assembler for the 65xx CPU family
+.SH SYNOPSIS
+.B bsa
+.RB [ \-b ]
+.RB [ \-d ]
+.RB [ \-D \fIname\fR = \fIvalue\fR]
+.RB [ \-i ]
+.RB [ \-n ]
+.RB [ \-p ]
+.RB [ \-x ]
+.I source
+.SH DESCRIPTION
+.B bsa
+is a cross assembler for the 65xx processor family.
+It runs on macOS, Linux, Windows or any system with a standard C compiler
+and produces code for 8\-bit machines such as the Commodore computers,
+Atari, Apple II, Acorn BBC and the MEGA65.
+.PP
+Supported target CPUs, selected with the
+.B .CPU
+directive:
+.BR 6502 " (default), " 65SC02 ", " 65C02 ", " 45GS02
+(Commodore C65, MEGA65, including the 32\-bit Q instructions) and
+.B 65816
+(8\-bit subset only).
+.PP
+.I source
+is the name of the source file.
+If no extension is given,
+.B .asm
+is appended.
+If the name ends in
+.BR .src ,
+the MEGA65 ROM compatibility mode is enabled.
+Options and the file name may appear in any order.
+.PP
+A listing with a cross reference of all symbols is always written.
+Binary files are produced only by
+.B .STORE
+directives inside the source; without
+.B .STORE
+no binary file is written.
+.SH OPTIONS
+.TP
+.B \-b
+Enable branch optimisation (45GS02 only).
+Every short branch whose target is out of range is assembled as a long
+branch.
+Without this option such a branch is reported as an error.
+.TP
+.BI \-d
+Write internal debugging details to the file
+.BR Debug.lst .
+.TP
+.BI \-D name = value
+Define the symbol
+.I name
+with
+.IR value .
+This value overrides a definition in the source.
+.TP
+.B \-i
+Ignore upper and lower case in symbol names
+(same as the directive
+.BR ".CASE \-" ).
+Mnemonics and directives are always case insensitive.
+.TP
+.B \-n
+Include line numbers in the listing.
+.TP
+.B \-p
+Write the preprocessed source (macros expanded, skipped lines removed,
+include files inserted) to
+.IR name .pp.
+.TP
+.B \-x
+The source is a BSA listing: remove its hex columns, also from the new
+listing.
+Listings with and without line numbers are accepted.
+.SH FILES
+For a source named
+.I name\fR.asm:
+.TP
+.IR name .asm
+Source (input).
+.TP
+.IR name .lst
+Listing with symbol cross reference (always written).
+.TP
+.IR name .pp
+Preprocessed source (option
+.BR \-p ).
+.TP
+.B Debug.lst
+Debugging information (option
+.BR \-d ).
+.TP
+.I any name
+Binary files defined with
+.B .STORE
+in the source.
+.SH EXIT STATUS
+.TP
+.B 0
+Assembly completed without errors.
+.TP
+.B 1
+Errors occurred, or the command line was invalid.
+Most errors stop the assembly immediately; some are only counted, and
+the assembly stops after 10 of them.
+.SH EXAMPLES
+.TP
+.B bsa hello
+Assemble
+.B hello.asm
+and write
+.BR hello.lst .
+.TP
+.B bsa \-b \-n \-DC64=1 \-DDEBUG=0 kernal
+Assemble
+.B kernal.asm
+with branch optimisation and line numbers in the listing, defining the
+symbols C64 and DEBUG.
+.SH SEE ALSO
+The complete manual is in the files
+.B BSA_Manual_EN.md
+(English) and
+.B BSA_Handbuch_DE.md
+(German) of the project:
+https://github.com/Edilbert/BSA
+.SH AUTHOR
+Bit Shifter (Edilbert)
+.SH LICENSE
+Public domain (The Unlicense).
