@@ -78,7 +78,7 @@ On Windows add `%LOCALAPPDATA%\Programs\bsa` to the `PATH` after `mingw32-make i
 
 Further variables that can be set on the command line: `CC`, `CFLAGS`, `LDFLAGS`, `LDLIBS`,
 `BINDIR`, `MANDIR`, `DESTDIR` (for packaging) and `WARN`.
-Compiler warnings are switched off by default; `make WARN="-Wall -Wextra"` switches them on.
+Compiler warnings are enabled (`-Wall -Wextra`); `make WARN=-w` switches them off.
 
 Without make the assembler can also be built directly:
 

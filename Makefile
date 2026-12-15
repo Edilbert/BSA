@@ -68,8 +68,8 @@ ifdef DEBUG
 else
   CFLAGS ?= -O2
 endif
-# Compiler-Warnungen sind abgeschaltet; einschalten mit: make WARN="-Wall -Wextra"
-WARN ?= -w
+# Compiler-Warnungen; abschalten mit: make WARN=-w
+WARN ?= -Wall -Wextra
 override CFLAGS += $(WARN)
 LDFLAGS ?=
 LDLIBS  ?= -lm

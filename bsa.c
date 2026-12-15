@@ -3544,6 +3544,21 @@ int IsWordChar(char c)
 }
 
 
+// Read the next source line.
+// LineEof is set only if no more data could be read. Checking feof()
+// instead would also be true after reading a last line without a
+// trailing line feed, and that line would then be ignored.
+// At end of file the buffer is emptied, so that the previous line
+// is never processed twice.
+
+int LineEof;
+
+void ReadLine(char *s, int n, FILE *fp)
+{
+   LineEof = (fgets(s,n,fp) == NULL);
+   if (LineEof) s[0] = 0;
+}
+
 void RecordMacro(char *p)
 {
    char Macro[ML];
@@ -3586,8 +3601,8 @@ void RecordMacro(char *p)
          Mac[j].Name = MallocOrDie(l+1);
          strcpy(Mac[j].Name,Macro);
          Mac[j].Narg = an;
-         fgets(Line,sizeof(Line),sf);
-         while (!feof(sf) && !Strcasestr(Line,"ENDMAC"))
+         ReadLine(Line,sizeof(Line),sf);
+         while (!LineEof && !Strcasestr(Line,"ENDMAC"))
          {
             ++LiNo;
             l = strlen(Line);
@@ -3627,7 +3642,7 @@ void RecordMacro(char *p)
                Mac[j].Body = ReallocOrDie(Mac[j].Body,bl);
                strcat(Mac[j].Body,Buf);
             }
-            fgets(Line,sizeof(Line),sf);
+            ReadLine(Line,sizeof(Line),sf);
          }
          Macros++;
       }
@@ -3638,10 +3653,10 @@ void RecordMacro(char *p)
          ++LiNo;
          fprintf(lf,"            %s\n",Line);
          }
-         while (!feof(sf) && !Strcasestr(Line,"ENDMAC"))
+         while (!LineEof && !Strcasestr(Line,"ENDMAC"))
          {
          ++LiNo;
-            fgets(Line,sizeof(Line),sf);
+            ReadLine(Line,sizeof(Line),sf);
             if (Pass == MaxPass) {
             PrintLiNo(1);
             ++LiNo;
@@ -3934,9 +3949,9 @@ int CloseInclude(void)
    free(IncludeStack[IncludeLevel].Src);
    sf = IncludeStack[--IncludeLevel].fp;
    LiNo = IncludeStack[IncludeLevel].LiNo;
-   fgets(Line,sizeof(Line),sf);
+   ReadLine(Line,sizeof(Line),sf);
    ForcedEnd = 0;
-   return feof(sf);
+   return LineEof;
 }
 
 // After .END: close all open include files without reading on
@@ -3963,8 +3978,8 @@ void Pass1(void)
    TotalLiNo = 0;
    strcpy(Scope,"Main");
    rewind(sf);
-   fgets(Line,sizeof(Line),sf);
-   Eof = feof(sf);
+   ReadLine(Line,sizeof(Line),sf);
+   Eof = LineEof;
    while ((!Eof || IncludeLevel > 0) && !ForcedEnd)
    {
       ++LiNo; ++TotalLiNo;
@@ -3976,9 +3991,9 @@ void Pass1(void)
       if (InsideMacro) NextMacLine(Line);
       else
       {
-         fgets(Line,sizeof(Line),sf);
+         ReadLine(Line,sizeof(Line),sf);
       }
-      Eof = feof(sf) || ForcedEnd;
+      Eof = LineEof || ForcedEnd;
       if (Eof && IncludeLevel > 0 && !ForcedEnd) Eof = CloseInclude();
    }
    UnwindIncludes();
@@ -4004,8 +4019,8 @@ void Pass2(void)
    }
    rewind(sf);
    LiNo = 0; TotalLiNo = 0;
-   fgets(Line,sizeof(Line),sf);
-   Eof = feof(sf);
+   ReadLine(Line,sizeof(Line),sf);
+   Eof = LineEof;
    while ((!Eof || IncludeLevel > 0) && !ForcedEnd)
    {
       ++LiNo; ++TotalLiNo;
@@ -4014,8 +4029,8 @@ void Pass2(void)
       if (l && Line[l-1] == 13) Line[--l] = 0; // Remove return
       ParseLine(Line);
       if (InsideMacro) NextMacLine(Line);
-      else fgets(Line,sizeof(Line),sf);
-      Eof = feof(sf) || ForcedEnd;
+      else ReadLine(Line,sizeof(Line),sf);
+      Eof = LineEof || ForcedEnd;
       if (Eof && IncludeLevel > 0 && !ForcedEnd) Eof = CloseInclude();
       if (df) fprintf(df,"Pass %d:[%s] EOF=%d\n",Pass,Line,Eof);
       if (Eof && IncludeLevel > 0 && !ForcedEnd) Eof = CloseInclude();
