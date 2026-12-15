@@ -71,6 +71,10 @@ endif
 # Compiler-Warnungen; abschalten mit: make WARN=-w
 WARN ?= -Wall -Wextra
 override CFLAGS += $(WARN)
+# macOS: Option -fno-common wird benötigt
+ifeq ($(PLATFORM),macos)
+  override CFLAGS += -fno-common
+endif
 LDFLAGS ?=
 LDLIBS  ?= -lm
 
