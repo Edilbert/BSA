@@ -70,7 +70,7 @@ endif
 WARN ?= -w
 override CFLAGS += $(WARN)
 LDFLAGS ?=
-LDLIBS  ?=
+LDLIBS  ?= -lm
 
 # --- Installationsziel -----------------------------------------------------
 

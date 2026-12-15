@@ -27,16 +27,80 @@ including the Z register, base page relocation, 32‑bit flat indirect addressin
 * compatibility mode for the original C65/MEGA65 ROM sources (`.src` files, VAX BSO syntax)
 * listings can be assembled again (`-x`)
 
-## Building
+## Building and installing
 
-The assembler is a single C file without dependencies:
+The assembler is a single C file without dependencies. The supplied `Makefile` works on
+Linux, macOS and Windows 11:
+
+| System                         | Command                          | Requirement                        |
+|--------------------------------|----------------------------------|------------------------------------|
+| Linux                          | `make`                           | gcc or clang, make                 |
+| macOS                          | `make`                           | Xcode Command Line Tools           |
+| Windows 11, MSYS2 or Git Bash  | `make`                           | MinGW‑w64 gcc                      |
+| Windows 11, command prompt     | `mingw32-make`                   | MinGW‑w64 gcc in `PATH`            |
+
+```sh
+make                 # build bsa (bsa.exe on Windows)
+sudo make install    # install bsa and its man page below /usr/local
+bsa hello            # assemble hello.asm
+```
+
+### Make targets
+
+| Target           | Action                                                                 |
+|------------------|------------------------------------------------------------------------|
+| `all` (default)  | build the assembler                                                     |
+| `debug`          | rebuild with debug information and without optimisation                |
+| `man`            | generate the man page `bsa.1` from `bsa.1.in` (Linux: also `bsa.1.gz`)  |
+| `man-view`       | show the generated man page in the terminal                             |
+| `man-pdf`        | write the man page as `bsa.pdf`                                         |
+| `man-check`      | check the man page for formatting errors                                |
+| `install`        | install the assembler and the man page                                  |
+| `uninstall`      | remove the installed files                                              |
+| `clean`          | remove all generated files                                              |
+| `distclean`      | like `clean`, also removes editor backup files                          |
+| `help`           | show platform, compiler, targets and install directories               |
+
+### Installation directories
+
+| System                     | Program                              | Man page                          |
+|----------------------------|--------------------------------------|-----------------------------------|
+| Linux, macOS, MSYS2        | `$(PREFIX)/bin`                      | `$(PREFIX)/share/man/man1`        |
+| Windows command prompt     | `%LOCALAPPDATA%\Programs\bsa`        | –                                 |
+
+`PREFIX` defaults to `/usr/local`. To install without administrator rights, for example:
+
+```sh
+make PREFIX=$HOME/.local install
+```
+
+On Windows add `%LOCALAPPDATA%\Programs\bsa` to the `PATH` after `mingw32-make install`.
+
+Further variables that can be set on the command line: `CC`, `CFLAGS`, `LDFLAGS`, `LDLIBS`,
+`BINDIR`, `MANDIR`, `DESTDIR` (for packaging) and `WARN`.
+Compiler warnings are switched off by default; `make WARN="-Wall -Wextra"` switches them on.
+
+Without make the assembler can also be built directly:
 
 ```sh
 gcc -O2 -o bsa bsa.c -lm
 ```
 
-On Windows use Visual C (`cl bsa.c`) or MinGW.
-`bsa_m2.x` is a ready‑made binary for Macs with Apple Silicon (M‑series) CPUs.
+On Windows, Visual C (`cl bsa.c`) works as well.
+
+### Man page
+
+On Linux and macOS (and MSYS2) `make install` also installs the man page, so after installation
+
+```sh
+man bsa
+```
+
+shows a summary of options, files and exit codes. The man page is generated from `bsa.1.in`;
+the version is taken from the line `Version:` at the beginning of `bsa.c`.
+To read it without installing, use `make man-view`; `make man-pdf` creates a printable PDF.
+The formatter `mandoc` is used if available (standard on macOS 13 and later), otherwise `groff`.
+On Linux the man page is installed compressed (`bsa.1.gz`), on macOS uncompressed.
 
 ## Usage
 
@@ -93,6 +157,7 @@ bsa hello
 
 ## Documentation
 
+* man page `bsa(1)`: `man bsa` after `make install`, or `make man-view`
 * [User manual (English)](BSA_Manual_EN.md)
 * [Benutzerhandbuch (Deutsch)](BSA_Handbuch_DE.md)
 
@@ -105,7 +170,8 @@ Current version: **15-Dec-2026** – see chapter 18 of the manual for the change
 | File          | Contents                                          |
 |---------------|---------------------------------------------------|
 | `bsa.c`       | source code of the assembler                      |
-| `bsa_m2.x`    | executable for macOS on Apple Silicon             |
+| `Makefile`    | build, install and man page generation            |
+| `bsa.1.in`    | source of the man page `bsa(1)`                   |
 | `asm.vim`     | Vim syntax highlighting for 45GS02 assembler code |
 | `LICENSE`     | The Unlicense                                     |
 
